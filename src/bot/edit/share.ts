@@ -1,23 +1,21 @@
-import { loadCues, loadJobSettings, loadPostCaption, loadPostOrigin } from '../../media/assets';
-import { loadSettings } from '../../captions/settings';
-import { loadShows, matchShow } from '../../captions/shows';
-import { postSourceOf, postTextLanguages, writeHashtags, writePostText } from '../../pipeline/describe';
-import { publishTargets, targetLabel, type Target } from '../../social/composio';
+import { targetLabel, type Target } from '../../social/composio';
 import type { PublishJob } from '../../social/publish';
-import { telegram, type InlineKeyboard } from '../telegram';
+import { escapeHtml, telegram, type InlineKeyboard } from '../telegram';
 import type { Env } from '../../types';
 import { EDIT_TTL_SECONDS, type EditSession } from './session';
 
 /**
- * 📤 Share: post the delivered video to a social account connected in
- * Composio — an Instagram account (as a Reel), a Facebook Page, a LinkedIn
- * profile. Whatever is connected there gets a button here.
+ * The 📣 post card, and 📤 posting the delivered video from it to a social
+ * account connected in Composio — an Instagram account (as a Reel), a Facebook
+ * Page, a LinkedIn profile. Whatever is connected there gets a button on the
+ * card, in a chat that may post (`canShare`); anywhere else the card is the
+ * text alone, to copy.
  *
- * Two taps, never one: the first writes the caption and shows it with a button
- * per account, the second posts. Publishing is public and cannot be taken back
- * from here, so nothing goes out that the user has not just read. The card
- * stays up after a post, so one caption can go to several accounts without
- * being written again.
+ * Writing the text is `post.ts`; this is the card it lands on. Posting takes a
+ * tap on a card the user has just read, never the tap that wrote it:
+ * publishing is public and cannot be taken back from here. The card stays up
+ * after a post, so one caption can go to several accounts without being
+ * written again.
  *
  * The text is the user's to change: a reply to the card with new wording posts
  * a fresh card carrying it, and takes the buttons off the old one so the old
@@ -25,7 +23,7 @@ import { EDIT_TTL_SECONDS, type EditSession } from './session';
  */
 
 /** Instagram's cap on a caption, the tightest of the three. */
-const CAPTION_LIMIT = 2200;
+export const CAPTION_LIMIT = 2200;
 
 const draftKey = (id: string) => `share:${id}`;
 
@@ -37,12 +35,25 @@ interface ShareCard {
   draftId: string;
 }
 
-/** What the second tap posts. Written once per 📤 tap, never rewritten. */
-interface ShareDraft {
+/** What a tap on the card posts. Written once per card, never rewritten. */
+export interface ShareDraft {
   caption: string;
   /** Facebook's and LinkedIn's video title. Absent on drafts written before titles were. */
   title?: string;
+  /** Empty in a chat that may not post: the card is then the text alone. */
   targets: Target[];
+  /** Which 📣 kind wrote it (see `PostKind`); absent on a reply's text and on older drafts. */
+  kind?: string;
+}
+
+/** How the card reads, beyond the draft itself. */
+export interface CardView {
+  /** What the box holds, e.g. "🌐 Translation". */
+  heading: string;
+  /** Rows above the account buttons, such as the 🎬 show row. */
+  extraRows?: InlineKeyboard;
+  /** Lines under the instructions, such as why there are no account buttons. */
+  notes?: string[];
 }
 
 /** LinkedIn allows 400; a title longer than a line stops reading as one. */
@@ -69,49 +80,18 @@ export function canShare(env: Env, chatId: number): boolean {
 }
 
 /**
- * The caption: the 📣 post text in every configured language, one after the
- * other, and a line of hashtags under it. Empty rather than failing when there
- * is nothing to write it from — the video can still be posted, and the preview
- * shows that it has none. The hashtags are written alongside the text, not
- * after it, so they add no wait.
+ * Park the draft and post the card that offers it: the whole text in one
+ * copyable box, and a button per account where posting is allowed. Both
+ * records are written once and never rewritten — a changed text is a new draft
+ * on a new card.
  */
-async function writeCaption(env: Env, chatId: number, assetJobId: string): Promise<string> {
-  const [stored, posted, origin, ran] = await Promise.all([
-    loadCues(env, assetJobId),
-    loadPostCaption(env, assetJobId),
-    loadPostOrigin(env, assetJobId),
-    loadJobSettings(env, assetJobId),
-  ]);
-  const context = matchShow(await loadShows(env, chatId), [posted, origin?.author]);
-  const source =
-    stored &&
-    postSourceOf(stored.source?.length ? stored.source : stored.segments, posted, origin, ran?.genre, context);
-  if (!source) return '';
-
-  const { writer } = await loadSettings(env, chatId);
-  const languages = postTextLanguages(env);
-  const [texts, tags] = await Promise.all([
-    Promise.all(languages.map((lang) => writePostText(env, writer, source, lang))),
-    writeHashtags(env, writer, source, languages),
-  ]);
-  const body = texts.filter(Boolean).join('\n\n');
-  if (!body) return '';
-  const hashtags = tags.join(' ');
-  if (!hashtags) return body.slice(0, CAPTION_LIMIT);
-  return `${body.slice(0, CAPTION_LIMIT - hashtags.length - 2)}\n\n${hashtags}`;
-}
-
-/**
- * Park the draft and post the card that offers it: the text as it will go
- * out, and a button per account. Both records are written once and never
- * rewritten — a changed text is a new draft on a new card.
- */
-async function sendShareCard(
+export async function sendPostCard(
   env: Env,
   chatId: number,
   replyTo: number,
   token: string,
   draft: ShareDraft,
+  view: CardView,
 ): Promise<void> {
   const tg = telegram(env.TELEGRAM_BOT_TOKEN);
   const draftId = crypto.randomUUID().slice(0, 8);
@@ -121,6 +101,7 @@ async function sendShareCard(
   // button — Instagram's container just expires unposted, and LinkedIn's API
   // has no draft state at all.
   const keyboard: InlineKeyboard = [
+    ...(view.extraRows ?? []),
     ...draft.targets.flatMap((t, i) =>
       t.platform === 'facebook'
         ? [
@@ -131,18 +112,22 @@ async function sendShareCard(
     ),
     [{ text: '✖️ Close', callback_data: `eu:${token}:${draftId}:x` }],
   ];
+  const title =
+    draft.title && draft.targets.some((t) => t.platform !== 'instagram')
+      ? [`Title on Facebook and LinkedIn: <i>${escapeHtml(draft.title)}</i>`, '']
+      : [];
   const text = [
-    '📤 Post this video? Tap where.',
+    `${escapeHtml(view.heading)} — tap the box to copy it.`,
     '',
-    ...(draft.title && draft.targets.some((t) => t.platform !== 'instagram')
-      ? ['Title (Facebook, LinkedIn):', draft.title, '']
-      : []),
-    'Text:',
-    draft.caption || '(none — there was nothing to write it from)',
+    `<pre>${escapeHtml(draft.caption)}</pre>`,
     '',
-    '✏️ Reply to this message to change the text. The title is its first line; the hashtags are its last.',
+    ...title,
+    draft.targets.length > 0
+      ? '✏️ Reply to this message with new text to change it, or tap an account to post it.'
+      : '✏️ Reply to this message with new text to change it.',
+    ...(view.notes ?? []).map(escapeHtml),
   ].join('\n');
-  const card = await tg.sendMessage(chatId, text, replyTo, keyboard);
+  const card = await tg.sendMessage(chatId, text, replyTo, keyboard, 'HTML');
 
   await env.CAPTION_SETTINGS.put(cardKey(chatId, card.message_id), JSON.stringify({ token, draftId } satisfies ShareCard), {
     expirationTtl: EDIT_TTL_SECONDS,
@@ -150,9 +135,12 @@ async function sendShareCard(
 }
 
 /**
- * A reply to a 📤 card: its text replaces the draft's. Returns false when the
+ * A reply to a 📣 card: its text replaces the draft's. Returns false when the
  * message was not a reply to one, so the caller treats it as ordinary chat.
- * Costs a KV read only for a reply, which ordinary messages are not.
+ * Costs a KV read only for a reply, which ordinary messages are not. Open to
+ * every chat — the card is only text where posting is not allowed — and the
+ * new card keeps the old one's account buttons, which `canShare` gated when
+ * they were listed and `startShare` gates again on the tap.
  */
 export async function handleShareReply(
   env: Env,
@@ -161,19 +149,19 @@ export async function handleShareReply(
   repliedTo: number,
   text: string,
 ): Promise<boolean> {
-  if (!canShare(env, chatId)) return false;
   const card = await env.CAPTION_SETTINGS.get<ShareCard>(cardKey(chatId, repliedTo), 'json').catch(() => null);
   if (!card) return false;
 
   const tg = telegram(env.TELEGRAM_BOT_TOKEN);
   const draft = await env.CAPTION_SETTINGS.get<ShareDraft>(draftKey(card.draftId), 'json').catch(() => null);
   if (!draft) {
-    await tg.sendMessage(chatId, '⌛ That card has expired — tap 📤 again.', messageId);
+    await tg.sendMessage(chatId, '⌛ That card has expired — tap 📣 Post again.', messageId);
     return true;
   }
 
   // Refused rather than cut: a trimmed text would go out ending mid-sentence.
   const caption = text.trim();
+  if (!caption) return false;
   if (caption.length > CAPTION_LIMIT) {
     await tg.sendMessage(
       chatId,
@@ -184,39 +172,15 @@ export async function handleShareReply(
   }
 
   await tg.editMessageText(chatId, repliedTo, '✏️ Text changed — use the card below.');
-  await sendShareCard(env, chatId, messageId, card.token, { ...draft, caption, title: titleOf(caption) });
+  await sendPostCard(
+    env,
+    chatId,
+    messageId,
+    card.token,
+    { targets: draft.targets, caption, title: titleOf(caption) },
+    { heading: '✏️ Your text' },
+  );
   return true;
-}
-
-/** `ei:<token>` — write the text and ask where to post it. */
-export async function offerShare(
-  env: Env,
-  chatId: number,
-  callbackId: string,
-  token: string,
-  session: EditSession,
-): Promise<void> {
-  const tg = telegram(env.TELEGRAM_BOT_TOKEN);
-  if (!canShare(env, chatId)) return void (await tg.answerCallbackQuery(callbackId));
-
-  // Writing takes a few seconds; acknowledge the tap first so it does not spin.
-  await tg.answerCallbackQuery(callbackId, 'Writing the text…');
-
-  try {
-    const [targets, caption] = await Promise.all([
-      publishTargets(env),
-      writeCaption(env, chatId, session.assetJobId),
-    ]);
-    if (targets.length === 0) {
-      await tg.sendMessage(chatId, '⚠️ No Instagram, Facebook or LinkedIn account is connected in Composio.', session.messageId);
-      return;
-    }
-
-    await sendShareCard(env, chatId, session.messageId, token, { caption, title: titleOf(caption), targets });
-  } catch (err) {
-    console.error('[share] could not prepare a post:', err);
-    await tg.sendMessage(chatId, '⚠️ Could not reach Composio. Tap 📤 again to retry.', session.messageId).catch(() => {});
-  }
 }
 
 /**
@@ -233,23 +197,23 @@ export async function startShare(
   session: EditSession,
 ): Promise<void> {
   const tg = telegram(env.TELEGRAM_BOT_TOKEN);
-  if (!canShare(env, chatId)) return void (await tg.answerCallbackQuery(callbackId));
-
+  // Closing is every chat's; posting is only a chat `canShare` allows.
   if (choice === 'x') {
     await tg.answerCallbackQuery(callbackId, 'Closed');
-    await tg.editMessageText(chatId, messageId, '📤 Closed.');
+    await tg.editMessageText(chatId, messageId, '📣 Closed.');
     return;
   }
+  if (!canShare(env, chatId)) return void (await tg.answerCallbackQuery(callbackId));
 
   // A trailing 'd' on the index means the Facebook draft button — see
-  // sendShareCard, the only place that suffix is minted.
+  // sendPostCard, the only place that suffix is minted.
   const asDraft = choice.endsWith('d');
   const index = Number(asDraft ? choice.slice(0, -1) : choice);
 
   const draft = await env.CAPTION_SETTINGS.get<ShareDraft>(draftKey(draftId), 'json');
   const target = draft?.targets[index];
   if (!draft || !target) {
-    await tg.answerCallbackQuery(callbackId, 'That post has expired — tap 📤 again.');
+    await tg.answerCallbackQuery(callbackId, 'That post has expired — tap 📣 Post again.');
     await tg.editMessageText(chatId, messageId, '⌛ Expired.');
     return;
   }

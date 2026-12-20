@@ -11,12 +11,12 @@ import { fieldKeyboard, readChoice, rootKeyboard, shortLabel } from './menu';
 import { telegram } from './telegram';
 import type { Env } from '../types';
 import { MENU_TITLE, scopeFor } from './edit/cards';
-import { sendPostText } from './edit/post';
+import { offerPost, readKind, writePost } from './edit/post';
 import { drawEditPicture } from './edit/picture';
 import { sendPreview } from './edit/preview';
 import { revisionOf, startRestyle } from './edit/rerun';
 import { sendScript, startFix } from './edit/script';
-import { offerShare, startShare } from './edit/share';
+import { startShare } from './edit/share';
 import { editKey, fixKey, type EditSession, type FixSession } from './edit/session';
 
 export { sendEditCard, sendReviewCard, type ReviewCard } from './edit/cards';
@@ -56,10 +56,11 @@ export { handleShareReply } from './edit/share';
  *   eg:<token>:<code>             burn it again with this draft
  *   ed:<token>:<code>             send the whole script as an .srt file
  *   ep:<token>:<code>             send one burned frame near the first caption
- *   eo:<token>:<code>             write the 📣 post text for publishing it
- *   ew:<token>:<show>             rewrite the 📣 post text with that 🎬 show's note ('a' = auto-match)
- *   ei:<token>                    📤 write a caption and list where it can be posted
- *   eu:<token>:<draft>:<n|x|nd>   post to the n-th account, close it, or (Facebook, 'nd') save as a draft
+ *   eo:<token>:<code>             📣 ask what kind of post to write (see `post.ts`)
+ *   ei:<token>                    the same, from a card posted when 📤 Share was its own button
+ *   ek:<token>:<kind>             write that kind of post on a card of its own; 'x' closes the picker
+ *   ew:<token>:<show>:<kind>      write it again with that 🎬 show's note ('a' = auto-match)
+ *   eu:<token>:<draft>:<n|x|nd>   post the card's text to the n-th account, close it, or (Facebook, 'nd') save as a draft
  *   et:<token>:<code>             list the cues and start taking corrections
  *   ef:<token>:<code>             burn the corrections
  *   er:<token>:<code>             translate a corrected transcript, then burn
@@ -67,7 +68,7 @@ export { handleShareReply } from './edit/share';
  */
 
 export function isEditCallback(data: string): boolean {
-  return /^e[msgxtfrdpoiuw]?:/.test(data);
+  return /^e[msgxtfrdpoiuwk]?:/.test(data);
 }
 
 /** Handle a tap anywhere in the per-video edit flow. */
@@ -107,9 +108,10 @@ export async function handleEditCallback(
     return;
   }
 
-  // Sharing posts the video as it was burned; neither button carries a draft.
-  if (verb === 'ew') return sendPostText(env, chatId, callbackId, token, session, { messageId, show: code ?? 'a' });
-  if (verb === 'ei') return offerShare(env, chatId, callbackId, token, session);
+  // Posting is about the video as it was burned; none of these carries a draft.
+  if (verb === 'eo' || verb === 'ei') return offerPost(env, chatId, callbackId, token, session);
+  if (verb === 'ek') return writePost(env, chatId, messageId, callbackId, token, session, readKind(code));
+  if (verb === 'ew') return writePost(env, chatId, messageId, callbackId, token, session, readKind(rawField), code ?? 'a');
   if (verb === 'eu') return startShare(env, chatId, messageId, callbackId, code ?? '', rawField ?? '', session);
 
   // The code carries all seven fields, so the deployed defaults are only a
@@ -186,9 +188,6 @@ export async function handleEditCallback(
 
     case 'ep':
       return sendPreview(env, chatId, callbackId, session, settings);
-
-    case 'eo':
-      return sendPostText(env, chatId, callbackId, token, session);
 
     case 'et':
       return startFix(env, chatId, callbackId, token, code, session);

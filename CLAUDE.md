@@ -96,7 +96,8 @@ the change, so a font change costs one encode and a translator change costs no t
 | `src/captions/text.ts` | Strips what no caption font can draw — see the tofu gotcha below |
 | `src/social/composio.ts` | Composio REST: which accounts are connected, running a tool as one |
 | `src/social/publish.ts` | `PublishWorkflow` — posting one video to one Instagram / Facebook Page / LinkedIn target |
-| `src/bot/edit/share.ts` | 📤 Share card: write the post text, reply-to-edit it, one button per target |
+| `src/bot/edit/post.ts` | 📣 Post: the kind picker, and writing each kind (from the video, or 🌐 translating its description) |
+| `src/bot/edit/share.ts` | The 📣 post card: text in one copyable box, reply-to-edit, one button per target where `canShare` allows |
 
 ## Gotchas
 
@@ -277,6 +278,17 @@ the change, so a font change costs one encode and a translator change costs no t
   writer gets `BUDGET_MS − MIN_FALLBACK_MS`, so a fallback that takes 8–11 s only finishes when the first
   writer *errors* rather than times out. Kimi K2.6 and GLM 5.3 Flash on Workers AI returned empty
   content in the same test, so they are not offered.
+- **📣 Post is one button for the post text and for 📤 Share.** The tap posts a picker (`eo`, and
+  `ei` from cards minted before the merge): ✨ Auto writes from the video with its own 🎭 type, a
+  🎭 button leans the text as that type instead, and 🌐 Translate (offered only when the video came
+  with a description) returns the description translated into each `POST_TEXT_LANGUAGES` language
+  with the original under it, hashtags and links kept (`translateCaption`, `originalCaptionOf`; a
+  language it is already in answers `SAME` and is left out). Each pick (`ek:<token>:<kind>`) writes a
+  fresh card and leaves the picker up. The card holds the whole text in one `<pre>` box; a reply to
+  it posts a new card (every chat now, not only `canShare` ones); account buttons appear only where
+  `canShare` allows, and a Composio failure costs the buttons, never the text. The post prompt asks
+  for a hook line under 90 characters and one or two sentences under 200, with an extra Arabic style
+  rule (`ARABIC_STYLE`). Typechecked and unit-tested only; not run against live Telegram or a model.
 - **📤 Share posts to whatever is connected in Composio, and nothing is configured here.**
   `publishTargets` lists the project's active Instagram, Facebook and LinkedIn connections on
   each tap (a Facebook login expands to one target per Page it can post on — the API cannot
