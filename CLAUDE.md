@@ -90,6 +90,7 @@ the change, so a font change costs one encode and a translator change costs no t
 | `src/captions/settings.ts` | Every user-facing setting; menus and validation derive from `MENUS` |
 | `src/captions/options.ts` | Colour, background and position tables — a leaf `settings.ts` and `subtitles.ts` both import, so neither imports the other for them |
 | `src/captions/subtitles.ts` | ASS generation, presets, RTL shaping; `resolveStyle` is the numbers both it and the mockup draw from |
+| `src/captions/placement.ts` | 🔠/📍 'auto': finds the video's own captions in sampled frames, matches their size and steps around them, else the quietest band |
 | `src/captions/mockup.ts` | The 🧾 card's picture: sample captions on the thumbnail, rendered in the Worker with resvg-wasm |
 | `src/bot/edit.ts` | Per-video card callback router; the pieces live in `src/bot/edit/` |
 | `src/bot/menu.ts` | `/settings` keyboards, shared with the edit card via `MenuScope` |
@@ -200,11 +201,33 @@ the change, so a font change costs one encode and a translator change costs no t
   and the Persian digits. Noto Naskh Arabic carries the whole Arabic block plus both supplements.
   `FONTS` in `settings.ts` is append-only for the same reason as `CODE_FIELDS` — `MENUS.font`
   indexes it onto the buttons.
+- **🔠 Size and 📍 Position 'auto' are decided per video, from frames, inside the burn.** Both are
+  the default for new chats (and in `wrangler.jsonc`); a chat with settings already saved in KV
+  keeps its stored size and place until someone picks ✨ Auto. When either is 'auto', the burn
+  (and the 🖼 preview, so they agree) calls the container's `GET /job/layout` after the video is
+  loaded: ten keyframes (`-noaccurate_seek`), shrunk to 256 px grey, and per row the share of the
+  central 80% that is an edge. `src/captions/placement.ts` reads that, all of it pure and covered by
+  `tests/captions/placement.test.ts`. **Source captions:** rows inside a text-sized run (1.2–8% of
+  the height) in at least 30% of frames, measured over each frame's own median so film grain does
+  not read as text, are someone's burned-in caption; ours then goes directly above it (band in the
+  lower half) or below it (upper half), never over, and 🔠 'auto' matches its size
+  (`ink height / INK_TO_FONT`). A fixed 🔠 is still placed beside it at its own size; a fixed 📍
+  still gets the matched size. **No source captions:** 🔠 'auto' is a share of the frame's short
+  side (landscape lands on the old medium, 1080x1920 portrait on 65 px instead of 86) and
+  📍 'auto' is the least busy of a few candidate bands, lower third first on portrait, bottom first
+  on landscape. A failed look falls back to that shape-only answer, never fails the burn; the 🧾
+  mockup has no frames and always draws the shape-only answer. The result is a `Layout` riding on
+  the frame object (`Frame` in `subtitles.ts`) through `fitSegments` and `assOptionsFor`, because
+  📏 'auto' line length depends on the font size. **Verified locally only:** the container's
+  `handleLayout` and the placement were run against two synthetic 1080x1920 videos with captions
+  burned at 64 px and 80 px (detected as 66 and 77, placed above and below them), not against real
+  footage or the deployed image.
 - **`MENUS.position` is a picture of the frame, not a list.** Its `rows` are the frame's bands top
   to bottom, with one button per band between the bottom edge and the centre — the raised variants
   used to be a fourth row under the nine-cell grid, which put 'Upper third' below 'Bottom left'.
   `rows` is the only thing that re-orders it: `POSITIONS` itself is append-only like every other
-  option list, so a new step goes on the end of that object and into the right band here.
+  option list, so a new step goes on the end of that object and into the right band here. ✨ Auto
+  is its own row above the picture, because it is not a place in the frame.
 - **A settings field that cannot change an existing video belongs in `CHAT_ONLY`.** `MENUS` drives
   both menus, and `MenuScope.fields` is what narrows the per-video card to `EDIT_FIELDS` —
   reviewing a script is meaningless on a card posted after the burn.

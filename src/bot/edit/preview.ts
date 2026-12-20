@@ -1,5 +1,5 @@
 import type { CaptionSettings } from '../../captions/settings';
-import { buildAssForSettings } from '../../captions/subtitles';
+import { buildAssForSettings, layoutFor, needsLayout } from '../../captions/subtitles';
 import { fitSegments } from '../../pipeline/fit';
 import { assetKeys, loadCues } from '../../media/assets';
 import { ffmpegFor } from '../../media/ffmpeg';
@@ -38,18 +38,23 @@ export async function renderPreview(
 ): Promise<{ frame: ArrayBuffer; at: number } | null> {
   const ffmpeg = ffmpegFor(env, `preview-${assetJobId}`);
   try {
-    const cues = fitSegments(stored.segments, settings, stored.meta);
+    const video = await env.MEDIA.get(assetKeys(assetJobId).input);
+    if (!video) throw new Error('video no longer stored');
+    await ffmpeg.uploadVideo(video, { skipAudio: true });
+
+    // The same look at the frames the burn takes, so 🔠/📍 'auto' land in the
+    // preview exactly where they will in the video.
+    const profile = needsLayout(settings) ? await ffmpeg.layoutProfile().catch(() => null) : null;
+    const frame = layoutFor(settings, stored.meta, stored.segments, profile);
+
+    const cues = fitSegments(stored.segments, settings, frame);
     const first = cues[0];
     if (!first) throw new Error('no cues to preview');
 
     const duration = stored.meta.duration || first.end;
     const at = Math.min((first.start + first.end) / 2, Math.max(0, duration - 0.05));
 
-    const video = await env.MEDIA.get(assetKeys(assetJobId).input);
-    if (!video) throw new Error('video no longer stored');
-
-    await ffmpeg.uploadVideo(video, { skipAudio: true });
-    await ffmpeg.putSubtitles(buildAssForSettings(cues, settings, stored.meta));
+    await ffmpeg.putSubtitles(buildAssForSettings(cues, settings, frame));
     return { frame: await ffmpeg.previewFrame(at), at };
   } catch (err) {
     console.error('[edit] could not render a preview:', err);

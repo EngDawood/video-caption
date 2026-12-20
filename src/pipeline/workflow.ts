@@ -15,7 +15,7 @@ import { fetchMedia, maxSourceBytes, originOf, resolveVideo } from '../media/dow
 import { assetKeys, loadPostCaption, loadPostOrigin } from '../media/assets';
 import { ffmpegFor } from '../media/ffmpeg';
 import { encodeSettings, loadSettings, type CaptionSettings } from '../captions/settings';
-import { buildAssForSettings } from '../captions/subtitles';
+import { buildAssForSettings, layoutFor, needsLayout } from '../captions/subtitles';
 import { shortLabel } from '../bot/menu';
 import { cancelKey } from '../bot/jobs';
 import { queueRestyle } from '../bot/edit';
@@ -316,17 +316,28 @@ export class CaptionWorkflow extends WorkflowEntrypoint<Env, CaptionJob> {
       // 6. Burn the Arabic in.
       await step.do('burn-subtitles', longStep('10 minutes'), async () => {
         await say('⏳ Burning captions into the video…');
-        const ass = buildAssForSettings(fitSegments(cues, settings, meta), settings, meta);
+        let layout = 'fixed';
 
-        // Both calls sit inside the retry: re-pushing the video wipes the
+        // All of it sits inside the retry: re-pushing the video wipes the
         // container's work directory, taking the subtitle file with it.
+        // 🔠/📍 'auto' look at a few frames first (about a second of container
+        // time, no encode); a failed look falls back to the frame's shape
+        // rather than failing the burn.
         const burn = async () => {
-          await ffmpeg.putSubtitles(ass);
+          const profile = needsLayout(settings)
+            ? await ffmpeg.layoutProfile().catch((err) => {
+                console.warn(`[workflow] layout for ${jobId} failed, using the frame's shape:`, err);
+                return null;
+              })
+            : null;
+          const frame = layoutFor(settings, meta, cues, profile);
+          layout = frame.layout?.reason ?? 'fixed';
+          await ffmpeg.putSubtitles(buildAssForSettings(fitSegments(cues, settings, frame), settings, frame));
           await ffmpeg.burnTo(env.MEDIA, keys.output);
         };
 
         await this.withVideoLoaded(jobId, keys.input, burn, true);
-        return { lines: cues.length };
+        return { lines: cues.length, layout };
       });
 
       // 7. Send it back.

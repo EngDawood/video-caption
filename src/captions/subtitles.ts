@@ -11,6 +11,22 @@ import {
   type TextColorId,
 } from './options';
 import type { Segment, VideoMeta } from '../types';
+import {
+  besideBand,
+  defaultAutoPosition,
+  findCaptionBand,
+  matchedFontSize,
+  placeOf,
+  quietestPosition,
+  type Layout,
+  type RowProfile,
+} from './placement';
+
+/**
+ * A video's frame as the caption code sees it: its size, plus — once the
+ * container has looked at it — the per-video answer for 🔠/📍 'auto'.
+ */
+export type Frame = Pick<VideoMeta, 'width' | 'height'> & { layout?: Layout };
 
 /**
  * ASS subtitle generation for hard-burn via libass.
@@ -111,7 +127,7 @@ const PRESETS: Record<CaptionPreset, PresetStyle> = {
  * either side of medium; `lxlarge` fills the gap between large and xlarge;
  * `huge` extends the range past xlarge rather than re-spacing it.
  */
-const SIZE_SCALE: Record<CaptionSize, number> = {
+const SIZE_SCALE: Record<Exclude<CaptionSize, 'auto'>, number> = {
   xsmall: 0.55,
   small: 0.7,
   smedium: 0.85,
@@ -146,19 +162,105 @@ const RTL_SIZE_BUMP = 1.15;
 const MARGIN_H_RATIO = 0.07;
 
 /**
+ * 🔠 'auto' with no captions in the video to match: a share of the frame's
+ * SHORT side, larger the taller the frame is.
+ *
+ * Every fixed step scales from the height, which is right for 16:9 and too big
+ * for 9:16: a 1080x1920 portrait got an 86px medium (99px in Arabic), so about
+ * twenty characters fit across and most cues wrapped. Sizing from the short
+ * side keeps landscape exactly where medium always was (1080 * 0.045 = 49px)
+ * and brings portrait down to 65px, still a step up from landscape because a
+ * portrait video fills a phone held upright and nothing else.
+ */
+const AUTO_SHORT_SIDE_RATIO = { landscape: 0.045, portrait: 0.06 };
+
+/** 16:9 and 9:16, the two ends `autoFontSize` interpolates between. */
+const WIDE = 9 / 16;
+const TALL = 16 / 9;
+
+function autoFontSize(frame: Pick<VideoMeta, 'width' | 'height'>, rtl: boolean): number {
+  const width = frame.width || 1280;
+  const height = frame.height || 720;
+  const tallness = clamp((height / width - WIDE) / (TALL - WIDE), 0, 1);
+  const ratio =
+    AUTO_SHORT_SIDE_RATIO.landscape +
+    (AUTO_SHORT_SIDE_RATIO.portrait - AUTO_SHORT_SIDE_RATIO.landscape) * tallness;
+  return Math.round(Math.min(width, height) * ratio * (rtl ? RTL_SIZE_BUMP : 1));
+}
+
+/**
  * Caption height in frame pixels, for one size step.
  *
  * Pulled out of `buildAss` because 📏 Line length 'auto' has to know it: the
  * number of characters that fit on a line is the usable width divided by the
  * width of a glyph, and a glyph's width comes from here.
+ *
+ * 🔠 'auto' takes the size measured off the video's own captions when the
+ * container found some (`frame.layout.fontSize`) — already in true pixels, so
+ * no RTL bump — and the short-side rule otherwise.
  */
-export function fontSizeFor(height: number, size: CaptionSize | undefined, rtl: boolean): number {
+export function fontSizeFor(frame: Frame, size: CaptionSize | undefined, rtl: boolean): number {
+  if (size === 'auto') {
+    return clamp(frame.layout?.fontSize ?? autoFontSize(frame, rtl), MIN_FONT_PX, MAX_FONT_PX);
+  }
+  const height = frame.height || 720;
   const scale = SIZE_SCALE[size ?? 'medium'] ?? 1;
   return clamp(
     Math.round(height * 0.045 * scale * (rtl ? RTL_SIZE_BUMP : 1)),
     MIN_FONT_PX,
     MAX_FONT_PX,
   );
+}
+
+/** Whether a burn should have the container look at frames first. */
+export function needsLayout(settings: Pick<CaptionSettings, 'size' | 'position'>): boolean {
+  return settings.size === 'auto' || settings.position === 'auto';
+}
+
+/**
+ * The per-video answer for 🔠/📍 'auto', from the container's row profile.
+ *
+ * With captions already in the video, size matches theirs and position goes
+ * directly above or below them (`besideBand`) — never over. Without, size
+ * comes from the frame's shape and position is the quietest candidate band.
+ * Either setting left on a fixed value is honoured as it stands: a fixed size
+ * is still placed beside the source's captions, at its own height.
+ *
+ * `profile` null (the container could not look, or was not asked) falls back
+ * to the shape-only answer, which is what the 🧾 mockup draws too.
+ */
+export function layoutFor(
+  settings: CaptionSettings,
+  meta: Pick<VideoMeta, 'width' | 'height'>,
+  segments: { text: string }[],
+  profile: RowProfile | null | undefined,
+): Frame {
+  if (!needsLayout(settings)) return meta;
+  const width = meta.width || 1280;
+  const height = meta.height || 720;
+  const frame = { width, height };
+  const rtl = captionsRtl(settings, segments);
+
+  const band = findCaptionBand(profile);
+  const matched =
+    settings.size === 'auto' && band
+      ? clamp(matchedFontSize(band, height), MIN_FONT_PX, MAX_FONT_PX)
+      : undefined;
+  // What `fontSizeFor` will return for this frame once the layout is attached.
+  const fontSize = matched ?? fontSizeFor(meta, settings.size, rtl);
+
+  if (settings.position !== 'auto') {
+    // Only the size is ours to decide; the place stays the user's pick.
+    const reason = matched ? 'size matched to source captions' : 'size from frame shape';
+    return { ...meta, layout: { ...placeOf(settings.position, height), fontSize: matched, reason } };
+  }
+
+  if (band) {
+    return { ...meta, layout: { ...besideBand(band, frame, fontSize), fontSize: matched } };
+  }
+
+  const quiet = quietestPosition(profile, frame, fontSize);
+  return { ...meta, layout: { ...placeOf(quiet.position, height), fontSize: matched, reason: quiet.reason } };
 }
 
 /**
@@ -206,15 +308,14 @@ const AUTO_CHARS_MAX = 42;
  */
 export function charLimitFor(
   settings: CaptionSettings,
-  meta: Pick<VideoMeta, 'width' | 'height'>,
+  meta: Frame,
   segments: Segment[],
 ): number {
   if (settings.chars !== 'auto') return Number(settings.chars) || 42;
 
   const width = meta.width || 1280;
-  const height = meta.height || 720;
   const rtl = captionsRtl(settings, segments);
-  const fontSize = fontSizeFor(height, settings.size, rtl);
+  const fontSize = fontSizeFor(meta, settings.size, rtl);
   const usable = width * (1 - 2 * MARGIN_H_RATIO);
   const advance = fontSize * (rtl ? ADVANCE_RATIO.rtl : ADVANCE_RATIO.ltr);
 
@@ -238,6 +339,8 @@ export interface AssOptions {
   color?: TextColorId;
   /** Overrides the preset's background treatment. */
   background?: BackgroundId;
+  /** The video's answer for 🔠/📍 'auto' — see `layoutFor`. */
+  layout?: Layout;
 }
 
 /**
@@ -382,8 +485,15 @@ export function resolveStyle(opts: AssOptions): ResolvedStyle {
   const height = opts.height || 720;
   const rtl = opts.rtl !== false;
   const style = applyOverrides(PRESETS[opts.preset ?? 'clean'] ?? PRESETS.clean, opts);
+  const fontSize = fontSizeFor({ width, height, layout: opts.layout }, opts.size, rtl);
+  // 📍 'auto' is the video's own answer when the container gave one, and the
+  // best guess for the frame's shape when it did not (the 🧾 mockup, or a
+  // container that could not look).
+  const auto = opts.position === 'auto';
+  const placed = auto
+    ? (opts.layout ?? { ...placeOf(defaultAutoPosition({ width, height }), height) })
+    : undefined;
   const place = POSITIONS[opts.position ?? 'bottom'] ?? POSITIONS.bottom;
-  const fontSize = fontSizeFor(height, opts.size, rtl);
 
   return {
     width,
@@ -396,9 +506,9 @@ export function resolveStyle(opts: AssOptions): ResolvedStyle {
     borderStyle: style.borderStyle,
     outline: round2(fontSize * OUTLINE_RATIO[style.outline]),
     shadow: round2(fontSize * 0.035 * style.shadow),
-    align: place.align,
+    align: placed ? placed.align : place.align,
     marginH: Math.round(width * MARGIN_H_RATIO),
-    marginV: Math.round(height * 0.045 * place.margin),
+    marginV: placed ? placed.marginV : Math.round(height * 0.045 * place.margin),
     bold: style.bold && !!opts.allowBold,
   };
 }
@@ -492,7 +602,7 @@ export function buildAss(segments: Segment[], opts: AssOptions): string {
 export function buildAssForSettings(
   segments: Segment[],
   settings: CaptionSettings,
-  meta: Pick<VideoMeta, 'width' | 'height'>,
+  meta: Frame,
 ): string {
   return buildAss(segments, assOptionsFor(settings, meta, segments));
 }
@@ -500,7 +610,7 @@ export function buildAssForSettings(
 /** The `AssOptions` a burn uses for these settings — shared with `mockup.ts`. */
 export function assOptionsFor(
   settings: CaptionSettings,
-  meta: Pick<VideoMeta, 'width' | 'height'>,
+  meta: Frame,
   segments: { text: string }[],
 ): AssOptions {
   const font = FONTS[settings.font];
@@ -515,6 +625,7 @@ export function assOptionsFor(
     color: settings.color,
     background: settings.background,
     allowBold: font.hasBold,
+    layout: meta.layout,
   };
 }
 
