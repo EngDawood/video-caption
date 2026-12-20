@@ -6,7 +6,6 @@ import type { Env } from '../../types';
 import { drawEditPicture, type EditPicture } from './picture';
 import { previewCaption, renderPreview } from './preview';
 import { sendScript } from './script';
-import { canShare } from './share';
 import { EDIT_TTL_SECONDS, fixKey, openSession, type FixSession } from './session';
 
 /** The ✏️ card after a delivery, and the 📝/🖼 card that stands in front of a burn. */
@@ -74,11 +73,9 @@ export async function sendEditCard(
         { text: '📄 Script', callback_data: `ed:${token}:${code}` },
         { text: '🖼 Preview', callback_data: `ep:${token}:${code}` },
       ],
-      [
-        { text: '📣 Post text', callback_data: `eo:${token}:${code}` },
-        // Only where posting is set up and allowed — see `canShare`.
-        ...(canShare(env, chatId) ? [{ text: '📤 Share', callback_data: `ei:${token}` }] : []),
-      ],
+      // One button for the text and for posting it: the account buttons
+      // appear on the post card only where `canShare` allows.
+      [{ text: '📣 Post', callback_data: `eo:${token}:${code}` }],
       [{ text: '✖️ Cancel', callback_data: `ex:${token}` }],
     ];
     const body = `${CARD_TITLE}\n${summary(settings, EDIT_FIELDS)}`;

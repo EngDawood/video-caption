@@ -76,7 +76,7 @@ const COMMANDS: BotCommand[] = [
 const ADMIN_COMMANDS: BotCommand[] = [
   ...COMMANDS,
   { command: 'usage', description: 'Container usage and projected cost this month' },
-  { command: 'accounts', description: 'Instagram, Facebook and LinkedIn accounts connected for 📤 Share' },
+  { command: 'accounts', description: 'Instagram, Facebook and LinkedIn accounts the 📣 Post card can post to' },
   { command: 'connect', description: 'Sign a new account into Composio' },
 ];
 
@@ -298,7 +298,7 @@ async function handleUpdate(update: TgUpdate, env: Env): Promise<void> {
         if (!canShare(env, chatId)) {
           await tg.sendMessage(
             chatId,
-            '⚠️ Not set up for this chat — 📤 Share needs COMPOSIO_API_KEY and API_KEY, and this chat listed in ADMIN_CHAT_ID.',
+            '⚠️ Not set up for this chat — posting from 📣 Post needs COMPOSIO_API_KEY and API_KEY, and this chat listed in ADMIN_CHAT_ID.',
             message.message_id,
           );
         } else {
@@ -325,7 +325,7 @@ async function handleUpdate(update: TgUpdate, env: Env): Promise<void> {
         message.text &&
         (await handleShareReply(env, chatId, message.message_id, message.reply_to_message.message_id, message.text))
       ) {
-        // New wording for a 📤 card's post text, sent as a reply to that card.
+        // New wording for a 📣 post card, sent as a reply to that card.
       } else if (await handleTextCorrection(env, chatId, message.message_id, message.text ?? '')) {
         // A block copied out of the ✍️ list and sent back with the wording
         // fixed. It costs no KV read unless the text actually carries

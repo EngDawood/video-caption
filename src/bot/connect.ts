@@ -37,7 +37,7 @@ export async function sendConnectMenu(env: Env, chatId: number, replyTo: number)
   ]);
   await tg.sendMessage(
     chatId,
-    '🔌 Connect an account in Composio. Tap a platform for a sign-in link — once it goes through there, /accounts (or 📤 Share) will see it.',
+    '🔌 Connect an account in Composio. Tap a platform for a sign-in link — once it goes through there, /accounts (or the 📣 Post card) will see it.',
     replyTo,
     keyboard,
   );

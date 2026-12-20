@@ -42,7 +42,7 @@ export interface TgMessage {
   caption?: string;
   /** Present on a photo message: how a confirm card is told apart from a text one. */
   photo?: TgPhotoSize[];
-  /** The message this one answers — how a reply to a 📤 card is recognised. */
+  /** The message this one answers — how a reply to a 📣 post card is recognised. */
   reply_to_message?: { message_id: number };
 }
 
