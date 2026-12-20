@@ -334,6 +334,12 @@ than implying it was tested. `npm run typecheck` is the real check.
 
 ## Paid API calls: ask first
 
+**Never write or run a test that uses real tokens from the owner's Cloudflare account** (Workers
+AI, the Cloudflare REST API, `wrangler` against remote resources, or any secret from `.dev.vars` or
+`wrangler secret`). Tests must stay offline, with bindings and API calls mocked, as `npm test` is
+today. This is the owner's standing rule, not a per-run approval: if a check would need real
+Cloudflare tokens, say so and leave it to the owner.
+
 **Never make a paid API call without the owner's explicit approval for that specific run.** That
 covers Workers AI (including through the Cloudflare REST API), NVIDIA, Mistral, Groq, Composio, and
 anything else billed per call or per token, whether from a script, `curl`, the translation eval,
