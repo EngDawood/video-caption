@@ -421,8 +421,13 @@ export const MENUS: Record<SettingsField, Menu> = {
       { value: 'huge', label: 'Huge — 250%' },
       { value: 'mlarge', label: 'Medium-large — 125%' },
       { value: 'lxlarge', label: 'Large-extra large — 175%' },
+      { value: 'auto', label: '✨ Auto — fit this video' },
     ],
+    // 'auto' is last in the stored list (append-only) and first here, because
+    // it is the one that needs no thought: it matches the video's own captions
+    // if it has any, and otherwise sizes from the frame's shape.
     layout: [
+      'auto',
       'xsmall',
       'small',
       'smedium',
@@ -475,7 +480,10 @@ export const MENUS: Record<SettingsField, Menu> = {
     // a band with one option is a full-width button rather than a cell in a
     // grid that means nothing. The options themselves stay in POSITIONS order,
     // because that index is what rides on the buttons.
+    // ✨ Auto sits above the picture rather than in it: it is not a place in
+    // the frame but a choice made per video (`placement.ts`).
     rows: [
+      ['auto'],
       ['topLeft', 'top', 'topRight'],
       ['upperThird'],
       ['middleLeft', 'center', 'middleRight'],
@@ -655,8 +663,11 @@ export function defaults(env: Env): CaptionSettings {
 
   return {
     preset: env.CAPTION_PRESET || 'clean',
-    size: env.CAPTION_SIZE || 'medium',
-    position: env.CAPTION_POSITION || 'bottom',
+    // 'auto' unless a deployment pins a size or place: both are decided per
+    // video from sampled frames, beside and as big as any captions the video
+    // already carries (`placement.ts`).
+    size: env.CAPTION_SIZE || 'auto',
+    position: env.CAPTION_POSITION || 'auto',
     font,
     // 'Preset default' rather than a real colour, so every 🎨 Style renders
     // as it is drawn on the tin — Hormozi's yellow included. A colour is one

@@ -83,7 +83,9 @@ export type CaptionSize =
   | 'large'
   | 'lxlarge'
   | 'xlarge'
-  | 'huge';
+  | 'huge'
+  /** Sized per video: the source's own captions if it has any, else the frame's shape. */
+  | 'auto';
 /**
  * Where the caption block sits. `align` is the ASS numpad alignment and
  * `margin` scales the base edge margin, which is how the raised variants lift
@@ -116,6 +118,11 @@ export const POSITIONS = {
   // `marginV` in subtitles.ts is `height * 0.045 * margin`.
   aboveBottom: { label: 'Above bottom — 9% up', align: 2, margin: 2 },
   belowCentre: { label: 'Below centre — 36% up', align: 2, margin: 8 },
+  // Chosen per video from sampled frames (`placement.ts`): beside the source's
+  // own captions when it has them, else the quietest band. `align`/`margin`
+  // here are only what a reader with no frames falls back to — the mockup,
+  // say — and `resolveStyle` replaces them with the video's `Layout`.
+  auto: { label: '✨ Auto — fit this video', align: 2, margin: 1 },
 } as const;
 
 export type CaptionPosition = keyof typeof POSITIONS;

@@ -133,8 +133,8 @@
 		"SUBTITLE_FONT_BOLD": "true",
 		// clean | hormozi | cinematic | youtube | naskh
 		"CAPTION_PRESET": "clean",
-		"CAPTION_SIZE": "medium",
-		"CAPTION_POSITION": "bottom",
+		"CAPTION_SIZE": "auto",
+		"CAPTION_POSITION": "auto",
 		"SOURCE_LANG": "en",
 		"TARGET_LANG": "ar",
 		// PREFERRED transcription provider, not the only one. Whichever is named

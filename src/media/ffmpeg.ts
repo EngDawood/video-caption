@@ -1,4 +1,5 @@
 import type { Env, VideoMeta } from '../types';
+import type { RowProfile } from '../captions/placement';
 
 const BASE = 'http://ffmpeg';
 
@@ -75,6 +76,16 @@ export function ffmpegFor(env: Env, jobId: string) {
     async previewFrame(at: number): Promise<ArrayBuffer> {
       const res = await stub.fetch(`${BASE}/job/preview?at=${encodeURIComponent(String(at))}`);
       return (await unwrap(res, 'preview')).arrayBuffer();
+    },
+
+    /**
+     * Where the picture is busy, row by row, over `frames` sampled frames —
+     * what 📍/🔠 'auto' decide from (`captions/placement.ts`). Needs the video
+     * loaded; costs one short ffmpeg run per frame, no encode.
+     */
+    async layoutProfile(frames = 10): Promise<RowProfile> {
+      const res = await stub.fetch(`${BASE}/job/layout?n=${frames}`);
+      return (await unwrap(res, 'layout')).json() as Promise<RowProfile>;
     },
 
     /**

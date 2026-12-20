@@ -12,6 +12,7 @@
  *   PUT    /job/subs    ASS text          -> { ok: true }
  *   POST   /job/burn                      -> burned-in mp4 bytes
  *   GET    /job/preview?at=              -> one burned-in jpeg frame near `at` seconds
+ *   GET    /job/layout?n=                -> per-row edge density of n sampled frames
  *   DELETE /job                           -> { ok: true }
  *   GET    /health                        -> { ok, ffmpeg, subtitlesFilter }
  *   GET    /fonts                         -> font families libass can resolve
@@ -324,6 +325,94 @@ async function handlePreview(res, url) {
   await fsp.rm(preview, { force: true });
 }
 
+/**
+ * Width the layout frames are shrunk to. Enough to resolve a caption line on
+ * a 1080-wide portrait video (about ten rows at 256x455), small enough that a
+ * frame is a few hundred kilobytes of grey and the whole pass takes about a
+ * second.
+ */
+const LAYOUT_WIDTH = 256;
+/** A horizontal step in grey level past this is an edge. Text with an outline clears it easily. */
+const LAYOUT_EDGE = 28;
+const LAYOUT_MAX_FRAMES = 16;
+
+/**
+ * Measure where the picture is busy, for 📍/🔠 'auto' (`src/captions/placement.ts`).
+ *
+ * Pulls `n` frames spread across the video (the first and last 5% skipped:
+ * title cards and end screens), shrinks each to `LAYOUT_WIDTH` grey pixels and
+ * reports, for every row, the share of its central 80% whose horizontal
+ * gradient passes `LAYOUT_EDGE`. Captions — the video's own or anyone's — are
+ * rows full of short vertical strokes, which is exactly what this counts;
+ * corners are left out so a logo or watermark does not read as a caption.
+ *
+ * Input-side seeking (`-ss` before `-i`, `-noaccurate_seek`) on purpose,
+ * unlike /job/preview: this needs a frame near the time, not the exact one,
+ * and taking the keyframe as it is keeps ten samples to about a second
+ * instead of a decode from each keyframe up to the sample time.
+ * Read-only: it touches nothing a burn uses.
+ */
+async function handleLayout(res, url) {
+  if (!fs.existsSync(INPUT)) return json(res, 409, { error: 'no_video' });
+
+  const n = Math.min(LAYOUT_MAX_FRAMES, Math.max(3, Number(url.searchParams.get('n')) || 10));
+  const meta = await probe(INPUT);
+  const duration = Number(meta.format?.duration) || 0;
+
+  const frames = [];
+  let rows = 0;
+  for (let i = 0; i < n; i++) {
+    const at = duration > 0 ? duration * (0.05 + (0.9 * (i + 0.5)) / n) : 0;
+    const out = path.join(WORK, `layout-${i}.gray`);
+    try {
+      await ffmpeg([
+        // Take the keyframe at or before `at` as it is instead of decoding
+        // forward to the exact time: one decoded picture per sample, however
+        // far apart the video's keyframes are.
+        '-noaccurate_seek',
+        '-ss', at.toFixed(2),
+        '-i', 'input.bin',
+        '-an',
+        '-frames:v', '1',
+        '-vf', `scale=${LAYOUT_WIDTH}:-2,format=gray`,
+        '-f', 'rawvideo',
+        out,
+      ]);
+      const pixels = await fsp.readFile(out);
+      const height = Math.floor(pixels.length / LAYOUT_WIDTH);
+      if (height < 20) continue;
+      if (rows && height !== rows) continue;
+      rows = height;
+      frames.push(rowDensities(pixels, LAYOUT_WIDTH, height));
+    } catch (err) {
+      // One unreadable frame (a seek past the last keyframe, say) costs that
+      // sample, not the layout.
+      console.warn(`[layout] frame ${i} at ${at.toFixed(2)}s failed:`, err.message);
+    } finally {
+      await fsp.rm(out, { force: true });
+    }
+  }
+
+  json(res, 200, { width: LAYOUT_WIDTH, rows, frames });
+}
+
+/** Share of each row's central 80% that is an edge, three decimals. */
+function rowDensities(pixels, width, height) {
+  const from = Math.floor(width * 0.1);
+  const to = Math.ceil(width * 0.9) - 1;
+  const span = to - from;
+  const out = new Array(height);
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    let edges = 0;
+    for (let x = from; x < to; x++) {
+      if (Math.abs(pixels[row + x + 1] - pixels[row + x]) > LAYOUT_EDGE) edges++;
+    }
+    out[y] = Math.round((edges / span) * 1000) / 1000;
+  }
+  return out;
+}
+
 async function handleFonts(res) {
   const families = await run('fc-list', [':', 'family'], { cwd: '/' });
   const list = [...new Set(families.stdout.split('\n').flatMap((l) => l.split(',')).map((s) => s.trim()).filter(Boolean))].sort();
@@ -381,6 +470,8 @@ const server = http.createServer(async (req, res) => {
         return await handleBurn(res, url);
       case 'GET /job/preview':
         return await handlePreview(res, url);
+      case 'GET /job/layout':
+        return await handleLayout(res, url);
       case 'DELETE /job':
         await resetWorkdir();
         return json(res, 200, { ok: true });

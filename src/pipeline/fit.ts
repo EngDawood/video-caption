@@ -1,7 +1,7 @@
 import type { CaptionSettings } from '../captions/settings';
-import { charLimitFor } from '../captions/subtitles';
+import { charLimitFor, type Frame } from '../captions/subtitles';
 import { sanitize } from '../captions/text';
-import type { Segment, VideoMeta } from '../types';
+import type { Segment } from '../types';
 
 /**
  * Fitting finished cues to a line length. Stored cues stay unfitted; this runs
@@ -98,7 +98,7 @@ export function refitSegments(
 export function fitSegments(
   segments: Segment[],
   settings: CaptionSettings,
-  meta: Pick<VideoMeta, 'width' | 'height'>,
+  meta: Frame,
 ): Segment[] {
   return refitSegments(
     segments,
